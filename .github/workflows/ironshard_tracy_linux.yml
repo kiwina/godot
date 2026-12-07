@@ -112,7 +112,7 @@ jobs:
           git clone -b "$TRACY_VERSION" --single-branch --depth 1 https://github.com/wolfpld/tracy.git tracy
           cd tracy
           for t in capture csvexport; do
-            cmake -G Ninja -B build-$t -S $t -DCMAKE_BUILD_TYPE=Release
+            cmake -G Ninja -B build-$t -S $t -DCMAKE_BUILD_TYPE=Release -DNO_ISA_EXTENSIONS=ON
             cmake --build build-$t --parallel
           done
           mkdir -p ../out

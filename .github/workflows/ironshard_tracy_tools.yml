@@ -1,0 +1,32 @@
+name: IRONSHARD Tracy tools (portable)
+# tracy-capture + tracy-csvexport without -march=native (NO_ISA_EXTENSIONS=ON),
+# so they run on any x86-64 machine, not only CPUs like the runner's.
+on:
+  push:
+    branches: [ironshard-profiling]
+    paths: [.github/workflows/ironshard_tracy_tools.yml]
+  workflow_dispatch:
+env:
+  TRACY_VERSION: v0.13.0
+jobs:
+  tracy-tools:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Build tracy-capture and tracy-csvexport
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libcapstone-dev libtbb-dev libdbus-1-dev libfreetype-dev libpng-dev libbz2-dev libbrotli-dev
+          git clone -b "$TRACY_VERSION" --single-branch --depth 1 https://github.com/wolfpld/tracy.git tracy
+          cd tracy
+          for t in capture csvexport; do
+            cmake -G Ninja -B build-$t -S $t -DCMAKE_BUILD_TYPE=Release -DNO_ISA_EXTENSIONS=ON
+            cmake --build build-$t --parallel
+          done
+          mkdir -p ../out
+          cp build-capture/tracy-capture build-csvexport/tracy-csvexport ../out/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tracy-tools-linux-portable
+          path: out/*
+          retention-days: 60
