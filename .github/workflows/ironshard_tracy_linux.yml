@@ -1,0 +1,125 @@
+name: IRONSHARD Linux profiling build (Tracy)
+# Linux-only Godot 4.7.2-stable build with debug symbols and Tracy, for profiling IRONSHARD.
+# Follows engine_details/development/profiling (index.rst, tracy.rst):
+#   "compile binaries with the production=yes debug_symbols=yes SCons options"
+#   "adding the profiler=tracy profiler_path=path/to/tracy arguments ... as well as debug_symbols=yes"
+# Steps mirror .github/workflows/linux_builds.yml (same deps, cache and build actions).
+# The stock CI is switched off in this fork with the repo variable DISABLE_GODOT_CI=true.
+on:
+  push:
+    branches: [ironshard-profiling]
+    paths: [.github/workflows/ironshard_tracy_linux.yml]
+  workflow_dispatch:
+
+env:
+  TRACY_VERSION: v0.13.0
+  # No dev_mode (warnings as errors), no mono: IRONSHARD has no C#.
+  SCONS_FLAGS: >-
+    production=yes
+    debug_symbols=yes
+    profiler=tracy
+    profiler_sample_callstack=yes
+    module_text_server_fb_enabled=yes
+
+concurrency:
+  group: ${{ github.workflow }}|${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04  # one LTS back, like the official Linux builds, for glibc portability
+    name: ${{ matrix.name }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Template release + Tracy + symbols
+            cache-name: ironshard-template-release-tracy
+            target: template_release
+          - name: Editor + Tracy + symbols
+            cache-name: ironshard-editor-tracy
+            target: editor
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Setup dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install libwayland-bin
+
+      - name: Free disk space (LTO + debug symbols objects are large)
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Get Tracy client sources
+        run: git clone -b "$TRACY_VERSION" --single-branch --depth 1 https://github.com/wolfpld/tracy.git "$GITHUB_WORKSPACE/../tracy"
+
+      - name: Restore Godot build cache
+        uses: ./.github/actions/godot-cache-restore
+        with:
+          cache-name: ${{ matrix.cache-name }}
+        continue-on-error: true
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Download pre-built AccessKit
+        id: accesskit-sdk
+        shell: sh
+        run: |
+          if python ./misc/scripts/install_accesskit.py; then
+            echo "ACCESSKIT_ENABLED=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "ACCESSKIT_ENABLED=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compilation
+        uses: ./.github/actions/godot-build
+        with:
+          scons-flags: ${{ env.SCONS_FLAGS }} profiler_path=${{ github.workspace }}/../tracy accesskit=${{ steps.accesskit-sdk.outputs.ACCESSKIT_ENABLED }}
+          platform: linuxbsd
+          target: ${{ matrix.target }}
+
+      - name: Save Godot build cache
+        uses: ./.github/actions/godot-cache-save
+        with:
+          cache-name: ${{ matrix.cache-name }}
+        continue-on-error: true
+
+      - name: Prepare artifact (symbols kept; do not strip, per profiling docs)
+        run: |
+          ls -l bin/
+          file bin/godot.*
+
+      - name: Upload artifact
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: ${{ matrix.cache-name }}
+
+  tracy-tools:
+    runs-on: ubuntu-22.04
+    name: Tracy capture + csvexport (headless tools, same version)
+    timeout-minutes: 60
+    steps:
+      - name: Build tracy-capture and tracy-csvexport
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libcapstone-dev libtbb-dev libdbus-1-dev
+          git clone -b "$TRACY_VERSION" --single-branch --depth 1 https://github.com/wolfpld/tracy.git tracy
+          cd tracy
+          for t in capture csvexport; do
+            cmake -G Ninja -B build-$t -S $t -DCMAKE_BUILD_TYPE=Release
+            cmake --build build-$t --parallel
+          done
+          mkdir -p ../out
+          cp build-capture/tracy-capture build-csvexport/tracy-csvexport ../out/
+          ls -l ../out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tracy-tools-linux
+          path: out/*
+          retention-days: 60
